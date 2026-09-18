@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>S1 Multi-Channel Chat</title>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', sans-serif; margin: 0; padding: 20px; background: #f4f6f8; color: #333; }
+    .container { max-width: 900px; margin: 0 auto; display: flex; gap: 20px; }
+    
+    .dashboard { flex: 1; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+    .chat-container { width: 360px; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); display: flex; flex-direction: column; }
+    
+    .server-box { border: 2px dashed #94a3b8; border-radius: 8px; padding: 15px; background: #f8fafc; }
+    .server-title { font-weight: bold; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+    .badge { background: #e2e8f0; padding: 4px 8px; border-radius: 12px; font-size: 0.85em; font-weight: bold; color: #475569; }
+    
+    .channel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
+    .channel-card { border: 2px solid #cbd5e1; border-radius: 8px; padding: 12px; background: #fff; }
+    .channel-header { font-weight: bold; font-size: 1.1em; color: #1e293b; margin-bottom: 8px; border-bottom: 2px solid #e2e8f0; padding-bottom: 4px; }
+    
+    .room-list { display: flex; flex-direction: column; gap: 8px; }
+    .room-btn { 
+      padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; 
+      cursor: pointer; display: flex; justify-content: space-between; align-items: center; transition: all 0.2s;
+    }
+    .room-btn:hover { background: #e2e8f0; border-color: #94a3b8; }
+    .room-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: bold; }
+    .room-btn.active .room-count { color: #dbeafe; }
+    .room-count { font-weight: normal; font-size: 0.85em; color: #64748b; }
+
+    .user-config { margin-bottom: 15px; display: flex; align-items: center; gap: 10px; }
+    .user-config input { padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; width: 120px; }
+
+    #chat-box { flex: 1; height: 320px; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; overflow-y: auto; background: #fafafa; margin-bottom: 10px; font-size: 0.9em; }
+    .chat-input { display: flex; gap: 8px; }
+    .chat-input input { flex: 1; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    .chat-input button { padding: 8px 16px; background: #2563eb; color: white; border: none; border-radius: 6px; cursor: pointer; }
+    .chat-input button:hover { background: #1d4ed8; }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <div class="dashboard">
+      <div class="user-config">
+        <label for="userInput"><strong>사용자 이름:</strong></label>
+        <input type="text" id="userInput" value="U1">
+      </div>
+
+      <div class="server-box">
+        <div class="server-title">
+          <span>SERVER (S1)</span>
+          <span class="badge" id="server-status">0 / 8</span>
+        </div>
+        
+        <div class="channel-grid">
+          <!-- 채널 C1 -->
+          <div class="channel-card">
+            <div class="channel-header">Channel C1</div>
+            <div class="room-list">
+              <button class="room-btn" onclick="selectRoom('/C1', 'R1', this)">
+                <span>Room R1</span>
+                <span class="room-count" id="count-C1-R1">0 / 4</span>
+              </button>
+              <button class="room-btn" onclick="selectRoom('/C1', 'R2', this)">
+                <span>Room R2</span>
+                <span class="room-count" id="count-C1-R2">0 / 4</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 채널 C2 -->
+          <div class="channel-card">
+            <div class="channel-header">Channel C2</div>
+            <div class="room-list">
+              <button class="room-btn" onclick="selectRoom('/C2', 'R1', this)">
+                <span>Room R1</span>
+                <span class="room-count" id="count-C2-R1">0 / 4</span>
+              </button>
+              <button class="room-btn" onclick="selectRoom('/C2', 'R2', this)">
+                <span>Room R2</span>
+                <span class="room-count" id="count-C2-R2">0 / 4</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="chat-container">
+      <h3 style="margin-top:0;" id="chat-header">방을 선택해 주세요</h3>
+      <div id="chat-box"></div>
+      
+      <div class="chat-input">
+        <input type="text" id="msgInput" placeholder="메시지 입력" onkeypress="if(event.keyCode==13) sendMsg()" disabled>
+        <button id="sendBtn" onclick="sendMsg()" disabled>전송</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let socket = null;
+    let currentBtn = null;
+    let initialSocket = null;
+
+    // 페이지 접속 시 기본 인원 상태 조회를 위해 기본 소켓 1회 연결
+    window.onload = () => {
+      initialSocket = io('/C1');
+      initialSocket.on('update_stats', updateStatsUI);
+    };
+
+    function updateStatsUI(stats) {
+      // 1. 서버 전체 인원 수 업데이트
+      document.getElementById('server-status').innerText = `${stats.server.current} / ${stats.server.max}`;
+
+      // 2. 방별 인원 수 업데이트
+      for (const ch in stats.rooms) {
+        const cleanCh = ch.replace('/', '');
+        for (const room in stats.rooms[ch]) {
+          const el = document.getElementById(`count-${cleanCh}-${room}`);
+          if (el) {
+            el.innerText = `${stats.rooms[ch][room]} / ${stats.maxRoomUsers}`;
+          }
+        }
+      }
+    }
+
+    function selectRoom(channel, room, btnElement) {
+      const user = document.getElementById('userInput').value.trim();
+      if (!user) return alert('사용자 이름을 입력하세요.');
+
+      if (currentBtn) currentBtn.classList.remove('active');
+      btnElement.classList.add('active');
+      currentBtn = btnElement;
+
+      if (initialSocket) {
+        initialSocket.disconnect();
+        initialSocket = null;
+      }
+      if (socket) socket.disconnect();
+
+      socket = io(channel);
+
+      socket.on('connect', () => {
+        socket.emit('join_room', { room, user });
+      });
+
+      // 인원 상태 수신
+      socket.on('update_stats', updateStatsUI);
+
+      // 대화 내역 수신
+      socket.on('chat_history', (history) => {
+        const box = document.getElementById('chat-box');
+        box.innerHTML = '';
+        history.forEach(data => appendLog(`[${data.user}] ${data.text}`));
+      });
+
+      socket.on('joined_success', (data) => {
+        document.getElementById('chat-header').innerText = `${data.channel.replace('/', '')} - ${data.room}`;
+        document.getElementById('msgInput').disabled = false;
+        document.getElementById('sendBtn').disabled = false;
+      });
+
+      socket.on('chat_message', (data) => {
+        appendLog(`[${data.user}] ${data.text}`);
+      });
+
+      socket.on('error_msg', (msg) => {
+        alert(msg);
+        btnElement.classList.remove('active');
+      });
+    }
+
+    function sendMsg() {
+      const input = document.getElementById('msgInput');
+      if (socket && input.value.trim() !== '') {
+        socket.emit('send_message', input.value);
+        input.value = '';
+      }
+    }
+
+    function appendLog(text) {
+      const box = document.getElementById('chat-box');
+      box.innerHTML += `<div>${text}</div>`;
+      box.scrollTop = box.scrollHeight;
+    }
+  </script>
+</body>
+</html>
